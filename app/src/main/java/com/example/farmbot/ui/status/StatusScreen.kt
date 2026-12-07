@@ -15,13 +15,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.farmbot.ui.AppViewModelProvider
 import com.example.farmbot.ui.theme.FarmBotTheme
-
-data class StatusRow(val label: String, val value: String)
 
 // A card with one row per value and a line between rows
 @Composable
@@ -74,22 +76,11 @@ fun StatusScreen(
     }
 }
 
-// ---------- Example data: phase 1 only, deleted in phase 3 ----------
-
+// Screen 8 with its ViewModel
 @Composable
-fun StatusScreenDemo() {
-    StatusScreen(
-        robotRows = listOf(
-            StatusRow(label = "Connection", value = "Bluetooth OK"),
-            StatusRow(label = "Arm", value = "UP"),
-            StatusRow(label = "Gripper", value = "CLOSED"),
-            StatusRow(label = "Last command", value = "OPEN"),
-        ),
-        sensorRows = listOf(
-            StatusRow(label = "Distance to object", value = "12 cm"),
-            StatusRow(label = "Grip force", value = "0.8 N"),
-        ),
-    )
+fun StatusRoute(viewModel: StatusViewModel = viewModel(factory = AppViewModelProvider.Factory)) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    StatusScreen(robotRows = state.robotRows, sensorRows = state.sensorRows)
 }
 
 // ---------- Previews ----------
@@ -98,6 +89,14 @@ fun StatusScreenDemo() {
 @Composable
 private fun StatusScreenPreview() {
     FarmBotTheme {
-        StatusScreenDemo()
+        StatusScreen(
+            robotRows = listOf(
+                StatusRow(label = "Connection", value = "ESP32 · Bluetooth OK"),
+                StatusRow(label = "Arm", value = "UP"),
+                StatusRow(label = "Gripper", value = "CLOSED"),
+                StatusRow(label = "Last command", value = "OPEN"),
+            ),
+            sensorRows = sensorRows(mapOf("distance" to 12, "force" to 8)),
+        )
     }
 }

@@ -15,21 +15,19 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.farmbot.protocol.ArmCommand
+import com.example.farmbot.ui.AppViewModelProvider
 import com.example.farmbot.ui.common.CommandFeedback
 import com.example.farmbot.ui.common.CommandPill
+import com.example.farmbot.ui.common.HintText
 import com.example.farmbot.ui.common.StatusTile
 import com.example.farmbot.ui.theme.FarmBotTheme
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 // One big arm button; avoids writing the same Button four times
 @Composable
@@ -59,6 +57,8 @@ fun ArmScreen(
     buttonsEnabled: Boolean,
     onCommand: (ArmCommand) -> Unit,
     modifier: Modifier = Modifier,
+    feedbackDetail: String? = null,
+    hint: String? = null,
 ) {
     Column(
         modifier = modifier
@@ -96,33 +96,24 @@ fun ArmScreen(
         ) {
             Text("RESET (back to rest)")
         }
-        CommandPill(commandName = lastCommand?.name, feedback = feedback)
+        HintText(text = hint)
+        CommandPill(commandName = lastCommand?.name, feedback = feedback, detail = feedbackDetail)
     }
 }
 
-// ---------- Example data: phase 1 only, deleted in phase 3 ----------
-
-// Pretends the ESP32 confirms each command after half a second
+// Screen 4 with its ViewModel
 @Composable
-fun ArmScreenDemo() {
-    var lastCommand by remember { mutableStateOf<ArmCommand?>(null) }
-    var feedback by remember { mutableStateOf(CommandFeedback.NONE) }
-    val scope = rememberCoroutineScope()
-
+fun ArmRoute(viewModel: ArmViewModel = viewModel(factory = AppViewModelProvider.Factory)) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     ArmScreen(
-        armPose = "UP",
-        gripper = "CLOSED",
-        lastCommand = lastCommand,
-        feedback = feedback,
-        buttonsEnabled = feedback != CommandFeedback.SENDING,
-        onCommand = { command ->
-            lastCommand = command
-            feedback = CommandFeedback.SENDING
-            scope.launch {
-                delay(500)
-                feedback = CommandFeedback.CONFIRMED
-            }
-        },
+        armPose = state.position.pose.name,
+        gripper = state.position.gripper.name,
+        lastCommand = state.sent.command,
+        feedback = state.sent.feedback,
+        buttonsEnabled = state.buttonsEnabled,
+        onCommand = viewModel::send,
+        feedbackDetail = state.sent.detail,
+        hint = state.hint,
     )
 }
 

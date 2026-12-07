@@ -1,5 +1,13 @@
 package com.example.farmbot.ui.connect
 
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -21,27 +30,26 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.farmbot.link.BluetoothProblem
+import com.example.farmbot.link.ScannedDevice
 import com.example.farmbot.ui.theme.FarmBotTheme
-import kotlinx.coroutines.delay
-
-data class DeviceItem(val name: String, val address: String)
 
 // Screen 1: list of nearby devices
 @Composable
 fun ConnectScreen(
-    devices: List<DeviceItem>,
+    devices: List<ScannedDevice>,
     isScanning: Boolean,
-    onConnect: (DeviceItem) -> Unit,
+    onConnect: (ScannedDevice) -> Unit,
     onScanAgain: () -> Unit,
     modifier: Modifier = Modifier,
+    problem: BluetoothProblem? = null,
+    onFixProblem: () -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -50,7 +58,12 @@ fun ConnectScreen(
     ) {
         Text(text = "Connect to FarmBot", style = MaterialTheme.typography.headlineSmall)
         Text(text = "Pick your robot from the list", style = MaterialTheme.typography.bodyMedium)
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+        if (problem != null) {
+            ProblemCard(problem = problem, onFix = onFixProblem)
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+        Spacer(modifier = Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "Nearby devices",
@@ -71,6 +84,14 @@ fun ConnectScreen(
             items(devices) { device ->
                 DeviceRow(device = device, onConnect = { onConnect(device) })
             }
+            if (devices.isEmpty() && !isScanning) {
+                item {
+                    Text(
+                        text = "No robot found. Check that it is switched on and close to your phone.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
         }
         OutlinedButton(
             onClick = onScanAgain,
@@ -84,7 +105,7 @@ fun ConnectScreen(
 
 // One row of the list: name and address on the left, Connect on the right
 @Composable
-private fun DeviceRow(device: DeviceItem, onConnect: () -> Unit) {
+private fun DeviceRow(device: ScannedDevice, onConnect: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(16.dp),
@@ -96,6 +117,44 @@ private fun DeviceRow(device: DeviceItem, onConnect: () -> Unit) {
             }
             Button(onClick = onConnect) {
                 Text("Connect")
+            }
+        }
+    }
+}
+
+// What is missing before the phone can look for the robot, and a button to fix it
+@Composable
+private fun ProblemCard(problem: BluetoothProblem, onFix: () -> Unit) {
+    val text = when (problem) {
+        BluetoothProblem.NOT_SUPPORTED -> "This phone has no Bluetooth Low Energy."
+        BluetoothProblem.NO_PERMISSION ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                "FarmBot needs the Nearby devices permission to find the robot. " +
+                    "If no window appears, allow it in Settings › Apps › FarmBot."
+            } else {
+                "FarmBot needs the location permission to find the robot. " +
+                    "If no window appears, allow it in Settings › Apps › FarmBot."
+            }
+        BluetoothProblem.BLUETOOTH_OFF -> "Bluetooth is off."
+        BluetoothProblem.LOCATION_OFF -> "On this Android version the location must be on to find the robot."
+    }
+    val action = when (problem) {
+        BluetoothProblem.NOT_SUPPORTED -> null
+        BluetoothProblem.NO_PERMISSION -> "Allow"
+        BluetoothProblem.BLUETOOTH_OFF -> "Turn on"
+        BluetoothProblem.LOCATION_OFF -> "Open settings"
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(text = text, style = MaterialTheme.typography.bodyMedium)
+            if (action != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(onClick = onFix) {
+                    Text(action)
+                }
             }
         }
     }
@@ -154,53 +213,73 @@ fun ConnectionFailedScreen(
     }
 }
 
-// ---------- Example data: phase 1 only, deleted in phase 3 ----------
+// ---------- Screens 1, 2 and 3 with the ConnectionViewModel ----------
 
-private val demoDevices = listOf(
-    DeviceItem(name = "ESP32", address = "24:6F:28:00:00:01"),
-    DeviceItem(name = "BT Headphones", address = "11:22:33:44:55:66"),
-    DeviceItem(name = "Unknown device", address = "AA:BB:CC:DD:EE:FF"),
-)
-
-// Pretends to scan for 2 seconds when the screen opens and after "Scan again"
+// Screen 1. Looks for robots when it opens; asks for the Bluetooth permissions first if they are missing.
+@SuppressLint("MissingPermission") // the Turn on button only shows once the permissions are granted
 @Composable
-fun ConnectScreenDemo(onConnect: (DeviceItem) -> Unit) {
-    var isScanning by remember { mutableStateOf(true) }
+fun ConnectRoute(connection: ConnectionViewModel) {
+    val state by connection.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(isScanning) {
-        if (isScanning) {
-            delay(2000)
-            isScanning = false
+    // After the permission window or a settings screen, look again
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { connection.scan() }
+    val settingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { connection.scan() }
+
+    LaunchedEffect(Unit) {
+        if (connection.needsPermissions()) {
+            permissionLauncher.launch(connection.requiredPermissions())
+        } else {
+            connection.scan()
         }
     }
 
     ConnectScreen(
-        devices = demoDevices,
-        isScanning = isScanning,
-        onConnect = onConnect,
-        onScanAgain = { isScanning = true },
+        devices = state.devices,
+        isScanning = state.isScanning,
+        onConnect = connection::connect,
+        onScanAgain = connection::scan,
+        problem = state.problem,
+        onFixProblem = {
+            when (state.problem) {
+                BluetoothProblem.NO_PERMISSION -> permissionLauncher.launch(connection.requiredPermissions())
+                BluetoothProblem.BLUETOOTH_OFF -> settingsLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                BluetoothProblem.LOCATION_OFF -> settingsLauncher.launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                BluetoothProblem.NOT_SUPPORTED, null -> Unit
+            }
+        },
     )
 }
 
-// Pretends to connect for 1.5 seconds: works with "ESP32", fails with anything else
+// Screen 2. The system Back button cancels too.
 @Composable
-fun ConnectingScreenDemo(
-    device: DeviceItem,
-    onConnected: () -> Unit,
-    onFailed: () -> Unit,
-    onCancel: () -> Unit,
-) {
-    LaunchedEffect(Unit) {
-        delay(1500)
-        if (device.name == "ESP32") {
-            onConnected()
-        } else {
-            onFailed()
-        }
-    }
-
-    ConnectingScreen(deviceName = device.name, onCancel = onCancel)
+fun ConnectingRoute(connection: ConnectionViewModel) {
+    val state by connection.uiState.collectAsStateWithLifecycle()
+    BackHandler(onBack = connection::cancelConnect)
+    ConnectingScreen(
+        deviceName = state.selectedDevice?.name ?: "",
+        onCancel = connection::cancelConnect,
+    )
 }
+
+// Screen 3. The system Back button goes back to the list.
+@Composable
+fun ConnectionFailedRoute(connection: ConnectionViewModel) {
+    BackHandler(onBack = connection::backToList)
+    ConnectionFailedScreen(
+        onRetry = connection::retry,
+        onBackToList = connection::backToList,
+    )
+}
+
+// Example devices for the previews
+private val previewDevices = listOf(
+    ScannedDevice(name = "ESP32", address = "24:6F:28:00:00:01"),
+    ScannedDevice(name = "Simulated ESP32", address = "00:00:00:00:00:01"),
+)
 
 // ---------- Previews ----------
 
@@ -208,7 +287,7 @@ fun ConnectingScreenDemo(
 @Composable
 private fun ConnectScreenPreview() {
     FarmBotTheme {
-        ConnectScreen(devices = demoDevices, isScanning = true, onConnect = {}, onScanAgain = {})
+        ConnectScreen(devices = previewDevices, isScanning = true, onConnect = {}, onScanAgain = {})
     }
 }
 

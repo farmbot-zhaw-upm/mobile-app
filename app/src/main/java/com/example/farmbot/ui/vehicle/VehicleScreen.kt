@@ -16,16 +16,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.farmbot.protocol.VehicleCommand
+import com.example.farmbot.ui.AppViewModelProvider
 import com.example.farmbot.ui.common.CommandFeedback
 import com.example.farmbot.ui.common.CommandPill
+import com.example.farmbot.ui.common.HintText
 import com.example.farmbot.ui.theme.FarmBotTheme
 
 // A direction button: filled when it is the active direction, soft when it is not
@@ -59,6 +60,8 @@ fun VehicleScreen(
     onDirection: (VehicleCommand) -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
+    feedbackDetail: String? = null,
+    hint: String? = null,
 ) {
     Column(
         modifier = modifier
@@ -112,33 +115,24 @@ fun VehicleScreen(
             onClick = { onDirection(VehicleCommand.BACKWARD) },
         )
         Spacer(modifier = Modifier.height(8.dp))
-        CommandPill(commandName = lastCommand?.name, feedback = feedback)
+        HintText(text = hint)
+        CommandPill(commandName = lastCommand?.name, feedback = feedback, detail = feedbackDetail)
     }
 }
 
-// ---------- Example data: phase 1 only, deleted in phase 3 ----------
-
+// Screen 7 with its ViewModel
 @Composable
-fun VehicleScreenDemo() {
-    var activeDirection by remember { mutableStateOf<VehicleCommand?>(null) }
-    var lastCommand by remember { mutableStateOf<VehicleCommand?>(null) }
-    var feedback by remember { mutableStateOf(CommandFeedback.NONE) }
-
+fun VehicleRoute(viewModel: VehicleViewModel = viewModel(factory = AppViewModelProvider.Factory)) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     VehicleScreen(
-        activeDirection = activeDirection,
-        lastCommand = lastCommand,
-        feedback = feedback,
-        directionsEnabled = true,
-        onDirection = { direction ->
-            activeDirection = direction
-            lastCommand = direction
-            feedback = CommandFeedback.CONFIRMED
-        },
-        onStop = {
-            activeDirection = null
-            lastCommand = VehicleCommand.STOP
-            feedback = CommandFeedback.CONFIRMED
-        },
+        activeDirection = state.activeDirection,
+        lastCommand = state.sent.command,
+        feedback = state.sent.feedback,
+        directionsEnabled = state.directionsEnabled,
+        onDirection = viewModel::drive,
+        onStop = viewModel::stop,
+        feedbackDetail = state.sent.detail,
+        hint = state.hint,
     )
 }
 

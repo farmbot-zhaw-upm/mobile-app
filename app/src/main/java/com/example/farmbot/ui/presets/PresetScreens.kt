@@ -21,6 +21,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -31,17 +32,24 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.farmbot.R
+import com.example.farmbot.data.DEFAULT_PRESETS
 import com.example.farmbot.data.Preset
 import com.example.farmbot.protocol.ArmCommand
 import com.example.farmbot.protocol.MAX_PRESET_STEPS
+import com.example.farmbot.ui.AppViewModelProvider
+import com.example.farmbot.ui.common.HintText
 import com.example.farmbot.ui.common.StatusTile
 import com.example.farmbot.ui.theme.FarmBotTheme
 
@@ -94,6 +102,7 @@ fun PresetsScreen(
     onNewPreset: () -> Unit,
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
+    hint: String? = null,
 ) {
     Column(
         modifier = modifier
@@ -140,6 +149,7 @@ fun PresetsScreen(
             text = "Long-press a preset to edit or delete it",
             style = MaterialTheme.typography.bodySmall,
         )
+        HintText(text = hint)
         OutlinedButton(
             onClick = onReset,
             enabled = buttonsEnabled,
@@ -206,13 +216,13 @@ private fun StepRow(
             )
             Text(text = command.name, modifier = Modifier.weight(1f))
             IconButton(onClick = onMoveUp, enabled = canMoveUp) {
-                Text("↑")
+                Icon(painter = painterResource(R.drawable.ic_arrow_up), contentDescription = "Move up")
             }
             IconButton(onClick = onMoveDown, enabled = canMoveDown) {
-                Text("↓")
+                Icon(painter = painterResource(R.drawable.ic_arrow_down), contentDescription = "Move down")
             }
             IconButton(onClick = onRemove) {
-                Text("×")
+                Icon(painter = painterResource(R.drawable.ic_close), contentDescription = "Remove step")
             }
         }
     }
@@ -241,8 +251,8 @@ fun PresetEditorScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) {
-                Text("←")
+            IconButton(onClick = onBack) {
+                Icon(painter = painterResource(R.drawable.ic_arrow_back), contentDescription = "Back")
             }
             Text(text = title, style = MaterialTheme.typography.titleLarge)
         }
@@ -295,82 +305,75 @@ fun PresetEditorScreen(
     }
 }
 
-// ---------- Example data: phase 1 only, deleted in phase 3 ----------
-
-private val demoPresets = listOf(
-    Preset(
-        id = "1",
-        name = "Pick_Up",
-        steps = listOf(ArmCommand.OPEN, ArmCommand.PRESS_DOWN, ArmCommand.CLOSE, ArmCommand.MOVE_UP),
-    ),
-    Preset(
-        id = "2",
-        name = "Release",
-        steps = listOf(ArmCommand.PRESS_DOWN, ArmCommand.OPEN, ArmCommand.MOVE_UP),
-    ),
-)
-
+// Screen 5 with its ViewModel; the options pop-up (5b) shows while a preset is selected
 @Composable
-fun PresetsScreenDemo(onEditPreset: (Preset) -> Unit, onNewPreset: () -> Unit) {
-    var presets by remember { mutableStateOf(demoPresets) }
-    var selectedPreset by remember { mutableStateOf<Preset?>(null) }
-    var lastPresetRun by remember { mutableStateOf<String?>(null) }
+fun PresetsRoute(
+    onEditPreset: (Preset) -> Unit,
+    onNewPreset: () -> Unit,
+    viewModel: PresetsViewModel = viewModel(factory = AppViewModelProvider.Factory),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // Id of the long-pressed preset; kept when the phone turns
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
 
     PresetsScreen(
-        presets = presets,
-        armPose = "UP",
-        gripper = "CLOSED",
-        runningPresetId = null,
-        lastPresetRun = lastPresetRun,
-        buttonsEnabled = true,
-        onRun = { preset -> lastPresetRun = preset.name },
-        onLongPress = { preset -> selectedPreset = preset },
+        presets = state.presets,
+        armPose = state.position.pose.name,
+        gripper = state.position.gripper.name,
+        runningPresetId = state.runningPresetId,
+        lastPresetRun = state.lastPresetRun,
+        buttonsEnabled = state.buttonsEnabled,
+        onRun = viewModel::run,
+        onLongPress = { preset -> selectedId = preset.id },
         onNewPreset = onNewPreset,
-        onReset = {},
+        onReset = viewModel::reset,
+        hint = state.hint,
     )
 
-    // The options pop-up (5b) shows while a preset is selected
-    selectedPreset?.let { preset ->
+    state.presets.firstOrNull { it.id == selectedId }?.let { preset ->
         PresetOptionsDialog(
             preset = preset,
             onEdit = {
-                selectedPreset = null
+                selectedId = null
                 onEditPreset(preset)
             },
             onDelete = {
-                presets = presets.filter { it.id != preset.id }
-                selectedPreset = null
+                selectedId = null
+                viewModel.delete(preset)
             },
-            onDismiss = { selectedPreset = null },
+            onDismiss = { selectedId = null },
         )
     }
 }
 
-// initialPreset = null builds a new preset; otherwise it edits that one
+// Screen 6 with its ViewModel
 @Composable
-fun PresetEditorScreenDemo(initialPreset: Preset?, onBack: () -> Unit) {
-    var name by remember { mutableStateOf(initialPreset?.name ?: "") }
-    var steps by remember { mutableStateOf(initialPreset?.steps ?: emptyList()) }
-
+fun PresetEditorRoute(
+    onBack: () -> Unit,
+    viewModel: PresetEditorViewModel = viewModel(factory = AppViewModelProvider.Factory),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     PresetEditorScreen(
-        title = if (initialPreset == null) "New preset" else "Edit preset",
-        name = name,
-        steps = steps,
-        canAddStep = steps.size < MAX_PRESET_STEPS,
-        canSave = name.isNotBlank() && steps.isNotEmpty(),
-        onNameChange = { newName -> name = newName },
-        onAddStep = { command -> steps = steps + command },
-        onRemoveStep = { index -> steps = steps.filterIndexed { i, _ -> i != index } },
-        onMoveStep = { from, to ->
-            val newSteps = steps.toMutableList()
-            val moved = newSteps.removeAt(from)
-            newSteps.add(to, moved)
-            steps = newSteps
+        title = if (state.isNew) "New preset" else "Edit preset",
+        name = state.name,
+        steps = state.steps,
+        canAddStep = state.canAddStep,
+        canSave = state.canSave,
+        onNameChange = viewModel::changeName,
+        onAddStep = viewModel::addStep,
+        onRemoveStep = viewModel::removeStep,
+        onMoveStep = viewModel::moveStep,
+        onSave = {
+            if (viewModel.save()) {
+                onBack()
+            }
         },
-        onSave = onBack, // saving for real comes in phase 3
         onBack = onBack,
     )
 }
+
+// Example presets for the previews
+private val previewPresets = DEFAULT_PRESETS
 
 // ---------- Previews ----------
 
@@ -379,10 +382,10 @@ fun PresetEditorScreenDemo(initialPreset: Preset?, onBack: () -> Unit) {
 private fun PresetsScreenPreview() {
     FarmBotTheme {
         PresetsScreen(
-            presets = demoPresets,
+            presets = previewPresets,
             armPose = "UP",
             gripper = "CLOSED",
-            runningPresetId = "1",
+            runningPresetId = previewPresets[0].id,
             lastPresetRun = "Pick_Up",
             buttonsEnabled = true,
             onRun = {},
@@ -400,7 +403,7 @@ private fun PresetEditorScreenPreview() {
         PresetEditorScreen(
             title = "Edit preset",
             name = "Pick_Up",
-            steps = demoPresets[0].steps,
+            steps = previewPresets[0].steps,
             canAddStep = true,
             canSave = true,
             onNameChange = {},
