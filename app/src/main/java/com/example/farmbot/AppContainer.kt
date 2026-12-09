@@ -24,11 +24,18 @@ class AppContainer(context: Context) {
     // Bluetooth; the Connect screen also asks it for permissions and problems
     val bluetooth = BleRobotLink(context)
 
-    // Debug builds (the ones IntelliJ installs) also list the pretend ESP32
+    // Only the real ESP32 now. Set it to true to list the pretend ESP32 again, for a demo without hardware.
+    // It only works in debug builds (the ones IntelliJ installs).
+    private val showSimulatedEsp32 = false
+
     private val isDebugBuild = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     private val link: RobotLink =
-        if (isDebugBuild) CombinedRobotLink(bluetooth, FakeRobotLink(appScope), appScope) else bluetooth
+        if (showSimulatedEsp32 && isDebugBuild) {
+            CombinedRobotLink(bluetooth, FakeRobotLink(appScope), appScope)
+        } else {
+            bluetooth
+        }
 
     val robotRepository = RobotRepository(link, appScope)
 

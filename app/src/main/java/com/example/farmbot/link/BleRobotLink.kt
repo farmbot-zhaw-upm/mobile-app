@@ -20,6 +20,7 @@ import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.os.Build
 import android.os.ParcelUuid
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.farmbot.protocol.AckResult
 import kotlinx.coroutines.CancellationException
@@ -55,6 +56,19 @@ const val BLE_CONNECT_TIMEOUT_MS = 10_000L
 const val BLE_STEP_TIMEOUT_MS = 5_000L // each step after connecting: MTU, services, notifications
 const val BLE_WRITE_TIMEOUT_MS = 2_000L // the repository gives up after 1 s anyway
 const val BLE_MTU = 185
+
+// Tag of the Bluetooth lines in Logcat. In IntelliJ: Logcat, filter tag:FarmBotBle
+const val BLE_LOG_TAG = "FarmBotBle"
+
+private fun bleLog(text: String) {
+    Log.i(BLE_LOG_TAG, text)
+}
+
+// Logs why the connection set-up stopped and gives false
+private fun bleFail(reason: String): Boolean {
+    bleLog("connect failed: $reason")
+    return false
+}
 
 // The real ESP32 over Bluetooth Low Energy (phase 4).
 // Android answers on its own threads, so each answer completes a CompletableDeferred
@@ -131,6 +145,7 @@ class BleRobotLink(context: Context) : RobotLink {
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val name = result.scanRecord?.deviceName ?: ROBOT_NAME
+                bleLog("scan found $name ${result.device.address} rssi=${result.rssi}")
                 synchronized(found) {
                     found[result.device.address] = ScannedDevice(name = name, address = result.device.address)
                 }
@@ -143,6 +158,7 @@ class BleRobotLink(context: Context) : RobotLink {
         )
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         try {
+            bleLog("scan started")
             scanner.startScan(filters, settings, callback)
         } catch (e: IllegalStateException) {
             return emptyList() // Bluetooth was turned off a moment ago
@@ -156,7 +172,7 @@ class BleRobotLink(context: Context) : RobotLink {
                 // Bluetooth was turned off during the scan: there is nothing to stop
             }
         }
-        return synchronized(found) { found.values.toList() }
+        return synchronized(found) { found.values.toList() }.also { bleLog("scan ended: ${it.size} robot(s)") }
     }
 
     override suspend fun connect(address: String): Boolean {
@@ -192,25 +208,25 @@ class BleRobotLink(context: Context) : RobotLink {
         }
         val gatt = gatt
         if (connected != BluetoothGatt.GATT_SUCCESS || gatt == null) {
-            return false
+            return bleFail("no connection (status $connected)")
         }
         // A bigger MTU helps the sensor messages; if the ESP32 says no, the default one is enough
         runOperation(BLE_STEP_TIMEOUT_MS) { gatt.requestMtu(BLE_MTU) }
         if (runOperation(BLE_STEP_TIMEOUT_MS) { gatt.discoverServices() } != BluetoothGatt.GATT_SUCCESS) {
-            return false
+            return bleFail("services not discovered")
         }
-        val service = gatt.getService(SERVICE_UUID) ?: return false
-        val command = service.getCharacteristic(CMD_UUID) ?: return false
-        val status = service.getCharacteristic(STATUS_UUID) ?: return false
-        val cccd = status.getDescriptor(CCCD_UUID) ?: return false
+        val service = gatt.getService(SERVICE_UUID) ?: return bleFail("no FarmBot service $SERVICE_UUID")
+        val command = service.getCharacteristic(CMD_UUID) ?: return bleFail("no CMD characteristic")
+        val status = service.getCharacteristic(STATUS_UUID) ?: return bleFail("no STATUS characteristic")
+        val cccd = status.getDescriptor(CCCD_UUID) ?: return bleFail("STATUS has no 0x2902 descriptor")
         if (!gatt.setCharacteristicNotification(status, true)) {
-            return false
+            return bleFail("notifications refused")
         }
         val enabled = runOperation(BLE_STEP_TIMEOUT_MS) {
             writeDescriptor(gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
         }
         if (enabled != BluetoothGatt.GATT_SUCCESS) {
-            return false
+            return bleFail("notifications not turned on (status $enabled)")
         }
         // The firmware of December 2026 notifies nothing when they turn on, so the app also
         // reads STATUS once (it answers IDLE). If the read fails, the app goes on without it.
@@ -219,6 +235,7 @@ class BleRobotLink(context: Context) : RobotLink {
             readValue?.let { value -> events.trySend(value) }
         }
         cmd = command
+        bleLog("connected and ready")
         return true
     }
 
@@ -229,7 +246,10 @@ class BleRobotLink(context: Context) : RobotLink {
             return@withLock AckResult.NO_RESPONSE
         }
         val status = runOperation(BLE_WRITE_TIMEOUT_MS) { writeCommand(gatt, command, data) }
-            ?: return@withLock AckResult.NO_RESPONSE
+        bleLog("write ${data.decodeToString()} -> status $status")
+        if (status == null) {
+            return@withLock AckResult.NO_RESPONSE
+        }
         if (status == BluetoothGatt.GATT_SUCCESS) {
             AckResult.ACCEPTED
         } else {
@@ -296,6 +316,7 @@ class BleRobotLink(context: Context) : RobotLink {
     // Android's answers, on one of its own threads
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            bleLog("connection state $newState (2 = connected, 0 = disconnected), status $status")
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 pending?.complete(BluetoothGatt.GATT_SUCCESS)
                 return
@@ -313,6 +334,7 @@ class BleRobotLink(context: Context) : RobotLink {
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            bleLog("MTU $mtu, status $status")
             pending?.complete(status)
         }
 
@@ -332,6 +354,7 @@ class BleRobotLink(context: Context) : RobotLink {
             status: Int,
         ) {
             readValue = value
+            bleLog("read STATUS: ${value.decodeToString()} (status $status)")
             pending?.complete(status)
         }
 
@@ -340,6 +363,7 @@ class BleRobotLink(context: Context) : RobotLink {
         @Suppress("DEPRECATION")
         override fun onCharacteristicRead(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             readValue = characteristic.value?.copyOf()
+            bleLog("read STATUS: ${readValue?.decodeToString()} (status $status)")
             pending?.complete(status)
         }
 
@@ -355,6 +379,7 @@ class BleRobotLink(context: Context) : RobotLink {
             value: ByteArray,
         ) {
             if (characteristic.uuid == STATUS_UUID) {
+                bleLog("notification: ${value.decodeToString()}")
                 events.trySend(value)
             }
         }
@@ -365,6 +390,7 @@ class BleRobotLink(context: Context) : RobotLink {
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
             val value = characteristic.value ?: return
             if (characteristic.uuid == STATUS_UUID) {
+                bleLog("notification: ${value.decodeToString()}")
                 events.trySend(value.copyOf())
             }
         }
