@@ -18,4 +18,12 @@ class SensorsTest {
             rows,
         )
     }
+
+    @Test
+    fun batteryAndPickedOfTheFirmware() {
+        assertEquals(
+            listOf(StatusRow("Battery", "80 %"), StatusRow("Object in gripper", "Yes")),
+            sensorRows(mapOf("picked" to 1, "battery" to 80)),
+        )
+    }
 }

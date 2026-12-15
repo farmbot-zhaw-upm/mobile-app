@@ -9,6 +9,7 @@ import com.example.farmbot.link.FakeRobotLink
 import com.example.farmbot.link.MOVE_TIME_MS
 import com.example.farmbot.link.STOP_TIME_MS
 import com.example.farmbot.protocol.ArmCommand
+import com.example.farmbot.protocol.Joint
 import com.example.farmbot.protocol.VehicleCommand
 import com.example.farmbot.ui.common.CommandFeedback
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -80,5 +81,15 @@ class ArmViewModelTest {
         delay(100)
         assertEquals(CommandFeedback.REJECTED, screen.state.sent.feedback)
         assertEquals("the arm already has 10 moves waiting", screen.state.sent.detail)
+    }
+
+    @Test
+    fun theMotorPanelWaitsForTheSixAngles() = runTest {
+        val screen = armScreen() // the pretend ESP32 never sends angles
+        assertFalse(screen.state.jointsEnabled)
+        assertEquals("Press RESET first: the app needs the six angles", screen.state.jointHint)
+        screen.viewModel.sendJoint(Joint.ELBOW, 90)
+        runCurrent()
+        assertEquals(CommandFeedback.NONE, screen.state.sent.feedback) // nothing was sent
     }
 }

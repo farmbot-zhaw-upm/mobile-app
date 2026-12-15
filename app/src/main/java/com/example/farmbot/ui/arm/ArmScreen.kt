@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.farmbot.protocol.ArmCommand
+import com.example.farmbot.protocol.Joint
 import com.example.farmbot.ui.AppViewModelProvider
 import com.example.farmbot.ui.common.CommandFeedback
 import com.example.farmbot.ui.common.CommandPill
@@ -52,17 +55,22 @@ private fun ArmButton(
 fun ArmScreen(
     armPose: String,
     gripper: String,
-    lastCommand: ArmCommand?,
+    lastCommand: String?,
     feedback: CommandFeedback,
     buttonsEnabled: Boolean,
     onCommand: (ArmCommand) -> Unit,
     modifier: Modifier = Modifier,
     feedbackDetail: String? = null,
     hint: String? = null,
+    jointAngles: Map<Joint, Int>? = null,
+    jointsEnabled: Boolean = false,
+    jointHint: String? = null,
+    onJoint: (Joint, Int) -> Unit = { _, _ -> },
 ) {
     Column(
         modifier = modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState()) // the motor panel makes the screen longer
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -97,7 +105,8 @@ fun ArmScreen(
             Text("RESET (back to rest)")
         }
         HintText(text = hint)
-        CommandPill(commandName = lastCommand?.name, feedback = feedback, detail = feedbackDetail)
+        CommandPill(commandName = lastCommand, feedback = feedback, detail = feedbackDetail)
+        JointPanel(angles = jointAngles, enabled = jointsEnabled, hint = jointHint, onSend = onJoint)
     }
 }
 
@@ -114,6 +123,10 @@ fun ArmRoute(viewModel: ArmViewModel = viewModel(factory = AppViewModelProvider.
         onCommand = viewModel::send,
         feedbackDetail = state.sent.detail,
         hint = state.hint,
+        jointAngles = state.jointAngles,
+        jointsEnabled = state.jointsEnabled,
+        jointHint = state.jointHint,
+        onJoint = viewModel::sendJoint,
     )
 }
 
@@ -126,7 +139,7 @@ private fun ArmScreenConfirmedPreview() {
         ArmScreen(
             armPose = "UP",
             gripper = "CLOSED",
-            lastCommand = ArmCommand.OPEN,
+            lastCommand = "OPEN",
             feedback = CommandFeedback.CONFIRMED,
             buttonsEnabled = true,
             onCommand = {},
@@ -141,7 +154,7 @@ private fun ArmScreenRejectedPreview() {
         ArmScreen(
             armPose = "DOWN",
             gripper = "OPEN",
-            lastCommand = ArmCommand.CLOSE,
+            lastCommand = "CLOSE",
             feedback = CommandFeedback.REJECTED,
             buttonsEnabled = true,
             onCommand = {},

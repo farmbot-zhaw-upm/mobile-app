@@ -7,6 +7,11 @@ import com.example.farmbot.link.ScannedDevice
 import com.example.farmbot.protocol.AckResult
 import com.example.farmbot.protocol.ArmCommand
 import com.example.farmbot.protocol.ArmState
+import com.example.farmbot.protocol.JOINT_MAX_DEG
+import com.example.farmbot.protocol.JOINT_MIN_DEG
+import com.example.farmbot.protocol.Joint
+import com.example.farmbot.protocol.jointForKey
+import com.example.farmbot.protocol.poseFrame
 import com.example.farmbot.protocol.RobotEvent
 import com.example.farmbot.protocol.VehicleCommand
 import com.example.farmbot.protocol.parseEvent
@@ -62,12 +67,24 @@ class RobotRepository(private val link: RobotLink, private val scope: CoroutineS
     private val _sensors = MutableStateFlow<Map<String, Int>>(emptyMap())
     val sensors: StateFlow<Map<String, Int>> = _sensors.asStateFlow()
 
+    // The six motor angles the next one-motor move starts from; null while the app does not know them.
+    // It is the last pose the app sent, or else the last pose the ESP32 reported on STATUS.
+    private val _jointAngles = MutableStateFlow<Map<Joint, Int>?>(null)
+    val jointAngles: StateFlow<Map<Joint, Int>?> = _jointAngles.asStateFlow()
+
+    // Angles read from STATUS; the JSON brings them as separate keys
+    private val reportedAngles = mutableMapOf<Joint, Int>()
+
+    // The last pose the app sent and the ESP32 accepted; null when the app follows STATUS
+    private var lastSentPose: Map<Joint, Int>? = null
+
     // Short texts for the user. They wait in line until a screen shows them.
     private val _messages = Channel<String>(Channel.UNLIMITED)
     val messages: Flow<String> = _messages.receiveAsFlow()
 
-    // Arm moves the ESP32 accepted and has not ended yet, oldest first
-    private val pendingMoves = ArrayDeque<ArmCommand>()
+    // Arm moves the ESP32 accepted and has not ended yet, oldest first.
+    // null is a one-motor move: it does not change the arm position of the tiles.
+    private val pendingMoves = ArrayDeque<ArmCommand?>()
 
     // Ends the wait if the ESP32 never says that the arm finished
     private var watchdog: Job? = null
@@ -142,6 +159,25 @@ class RobotRepository(private val link: RobotLink, private val scope: CoroutineS
         if (result == AckResult.ACCEPTED) {
             pendingMoves.addLast(command)
             _lastCommand.value = command.name
+            // The app does not know the angles of a word command (RESET…): it waits for STATUS
+            lastSentPose = null
+            _jointAngles.value = null
+            refreshArm()
+        }
+        return result
+    }
+
+    // Moves one motor: sends the six known angles with only this one changed (7-byte pose frame).
+    // Gives NO_RESPONSE, and sends nothing, while the six angles are not known.
+    suspend fun sendJoint(joint: Joint, degrees: Int): AckResult {
+        val start = _jointAngles.value ?: return AckResult.NO_RESPONSE
+        val pose = start + (joint to degrees.coerceIn(JOINT_MIN_DEG, JOINT_MAX_DEG))
+        val result = write(poseFrame(pose))
+        if (result == AckResult.ACCEPTED) {
+            pendingMoves.addLast(null)
+            _lastCommand.value = "${joint.label} ${pose.getValue(joint)}°"
+            lastSentPose = pose
+            _jointAngles.value = pose
             refreshArm()
         }
         return result
@@ -185,8 +221,29 @@ class RobotRepository(private val link: RobotLink, private val scope: CoroutineS
     private fun handle(event: RobotEvent) {
         when (event) {
             is RobotEvent.Arm -> handleArm(event.state)
-            is RobotEvent.Sensor -> _sensors.value = _sensors.value + (event.key to event.value)
+            is RobotEvent.Sensor -> {
+                val joint = jointForKey(event.key)
+                if (joint != null) {
+                    handleAngle(joint, event.value)
+                } else {
+                    _sensors.value = _sensors.value + (event.key to event.value)
+                }
+            }
         }
+    }
+
+    // One angle from STATUS. When the six are known, the app can move one motor.
+    private fun handleAngle(joint: Joint, degrees: Int) {
+        reportedAngles[joint] = degrees
+        if (reportedAngles.size < Joint.entries.size) {
+            return
+        }
+        val reported = reportedAngles.toMap()
+        if (lastSentPose == reported) {
+            lastSentPose = null // the arm has caught up with what the app sent
+        }
+        // While a sent pose is still queued, the next move must start from it, not from the arm
+        _jointAngles.value = lastSentPose ?: reported
     }
 
     private fun handleArm(state: ArmState) {
@@ -197,14 +254,17 @@ class RobotRepository(private val link: RobotLink, private val scope: CoroutineS
         when (state) {
             ArmState.BUSY -> Unit
             ArmState.DONE -> {
-                val move = pendingMoves.removeFirstOrNull()
-                // A move the app did not send (from before connecting): the position is no longer known
-                _position.value = if (move != null) _position.value.after(move) else ArmPosition()
+                if (pendingMoves.isEmpty()) {
+                    // A move the app did not send (from before connecting): the position is no longer known
+                    _position.value = ArmPosition()
+                } else {
+                    applyMove(pendingMoves.removeFirst())
+                }
             }
             ArmState.IDLE -> {
                 // Every move has ended; a "done" that got lost on the way still counts
                 while (pendingMoves.isNotEmpty()) {
-                    _position.value = _position.value.after(pendingMoves.removeFirst())
+                    applyMove(pendingMoves.removeFirst())
                 }
             }
         }
@@ -232,7 +292,7 @@ class RobotRepository(private val link: RobotLink, private val scope: CoroutineS
                 } else {
                     // This ESP32 never reports moves: each one counts as ended after its 5 s
                     while (pendingMoves.isNotEmpty()) {
-                        _position.value = _position.value.after(pendingMoves.removeFirst())
+                        applyMove(pendingMoves.removeFirst())
                     }
                     _armState.value = ArmState.IDLE
                     if (!toldTimeMode) {
@@ -242,6 +302,13 @@ class RobotRepository(private val link: RobotLink, private val scope: CoroutineS
                 }
                 _armBusy.value = false
             }
+        }
+    }
+
+    // A one-motor move (null) leaves the arm position of the tiles as it is
+    private fun applyMove(move: ArmCommand?) {
+        if (move != null) {
+            _position.value = _position.value.after(move)
         }
     }
 
@@ -267,6 +334,9 @@ class RobotRepository(private val link: RobotLink, private val scope: CoroutineS
         _vehicleStopping.value = false
         _lastCommand.value = null
         _sensors.value = emptyMap()
+        reportedAngles.clear()
+        lastSentPose = null
+        _jointAngles.value = null
         reportsMoves = false
         toldTimeMode = false
     }

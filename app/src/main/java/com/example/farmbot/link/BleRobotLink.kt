@@ -57,6 +57,13 @@ const val BLE_STEP_TIMEOUT_MS = 5_000L // each step after connecting: MTU, servi
 const val BLE_WRITE_TIMEOUT_MS = 2_000L // the repository gives up after 1 s anyway
 const val BLE_MTU = 185
 
+// The ATT code "invalid attribute value length", which the firmware uses for unknown commands
+const val ATT_INVALID_LENGTH = 0x0D
+
+// A command for the log: the word if it is text, else its bytes in hex (pose frames)
+private fun describe(data: ByteArray): String =
+    if (data.all { it in 0x20..0x7E }) data.decodeToString() else data.joinToString(" ") { "%02X".format(it) }
+
 // Tag of the Bluetooth lines in Logcat. In IntelliJ: Logcat, filter tag:FarmBotBle
 const val BLE_LOG_TAG = "FarmBotBle"
 
@@ -246,15 +253,17 @@ class BleRobotLink(context: Context) : RobotLink {
             return@withLock AckResult.NO_RESPONSE
         }
         val status = runOperation(BLE_WRITE_TIMEOUT_MS) { writeCommand(gatt, command, data) }
-        bleLog("write ${data.decodeToString()} -> status $status")
+        bleLog("write ${describe(data)} -> status $status")
         if (status == null) {
             return@withLock AckResult.NO_RESPONSE
         }
         if (status == BluetoothGatt.GATT_SUCCESS) {
             AckResult.ACCEPTED
         } else {
-            // 0x11, 0x80 and 0x81 come from the ESP32 (contract §7.1); any other code is a Bluetooth failure
-            AckResult.fromAttCode(status) ?: AckResult.NO_RESPONSE
+            // 0x11, 0x80 and 0x81 come from the ESP32 (contract §7.1).
+            // The firmware of December 2026 answers 0x0D to a command it does not know.
+            // Any other code is a Bluetooth failure.
+            if (status == ATT_INVALID_LENGTH) AckResult.UNKNOWN_COMMAND else AckResult.fromAttCode(status) ?: AckResult.NO_RESPONSE
         }
     }
 

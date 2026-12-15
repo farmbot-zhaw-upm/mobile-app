@@ -9,6 +9,7 @@ import com.example.farmbot.link.ScannedDevice
 import com.example.farmbot.protocol.AckResult
 import com.example.farmbot.protocol.ArmCommand
 import com.example.farmbot.protocol.ArmState
+import com.example.farmbot.protocol.Joint
 import com.example.farmbot.protocol.VehicleCommand
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -243,6 +244,88 @@ class RobotRepositoryTest {
         runCurrent()
         assertNull(withTimeoutOrNull(1_000) { repository.messages.first() })
     }
+
+    // ---------- One motor (firmware of December 2026: 7-byte pose frames) ----------
+
+    // STATUS of the firmware once it knows the pose (here, the RESET pose)
+    private val resetStatus =
+        """{"battery":80,"picked":0,"gripper":160,"rotation":69,"wrist":150,"elbow":179,"shoulder":170,"base":60}"""
+
+    @Test
+    fun theAnglesComeFromStatus() = runTest {
+        val link = ScriptedLink()
+        val repository = RobotRepository(link, backgroundScope)
+        repository.connect("scripted")
+        link.notify("""{"battery":80,"picked":0}""") // before the first move: no angles
+        runCurrent()
+        assertNull(repository.jointAngles.value)
+        assertEquals(mapOf("battery" to 80, "picked" to 0), repository.sensors.value)
+        link.notify(resetStatus)
+        runCurrent()
+        assertEquals(179, repository.jointAngles.value?.get(Joint.ELBOW))
+        assertNull(repository.sensors.value["elbow"]) // the angles are not sensors
+    }
+
+    @Test
+    fun oneMotorSendsTheSixAnglesWithOnlyThatOneChanged() = runTest {
+        val link = ScriptedLink()
+        val repository = RobotRepository(link, backgroundScope)
+        repository.connect("scripted")
+        link.notify(resetStatus)
+        runCurrent()
+        assertEquals(AckResult.ACCEPTED, repository.sendJoint(Joint.ELBOW, 90))
+        // gripper rotation wrist elbow shoulder base flags
+        assertEquals(listOf(160, 69, 150, 90, 170, 60, 0), link.written.last().map { it.toInt() and 0xFF })
+        assertEquals("Elbow 90°", repository.lastCommand.value)
+    }
+
+    @Test
+    fun aSecondMoveStartsFromTheFirstEvenBeforeStatus() = runTest {
+        val link = ScriptedLink()
+        val repository = RobotRepository(link, backgroundScope)
+        repository.connect("scripted")
+        link.notify(resetStatus)
+        runCurrent()
+        repository.sendJoint(Joint.ELBOW, 90)
+        link.notify(resetStatus) // the arm still reports the old pose: the first move is queued
+        runCurrent()
+        repository.sendJoint(Joint.BASE, 120)
+        assertEquals(listOf(160, 69, 150, 90, 170, 120, 0), link.written.last().map { it.toInt() and 0xFF })
+    }
+
+    @Test
+    fun withoutTheAnglesNothingIsSent() = runTest {
+        val link = ScriptedLink()
+        val repository = RobotRepository(link, backgroundScope)
+        repository.connect("scripted")
+        assertEquals(AckResult.NO_RESPONSE, repository.sendJoint(Joint.GRIPPER, 100))
+        assertTrue(link.written.isEmpty())
+    }
+
+    @Test
+    fun resetForgetsTheAnglesUntilStatusBringsTheNewOnes() = runTest {
+        val link = ScriptedLink()
+        val repository = RobotRepository(link, backgroundScope)
+        repository.connect("scripted")
+        link.notify(resetStatus)
+        runCurrent()
+        repository.sendArm(ArmCommand.RESET)
+        assertNull(repository.jointAngles.value)
+        link.notify(resetStatus)
+        runCurrent()
+        assertEquals(60, repository.jointAngles.value?.get(Joint.BASE))
+    }
+
+    @Test
+    fun anAngleOutOfRangeIsKeptAt180() = runTest {
+        val link = ScriptedLink()
+        val repository = RobotRepository(link, backgroundScope)
+        repository.connect("scripted")
+        link.notify(resetStatus)
+        runCurrent()
+        repository.sendJoint(Joint.GRIPPER, 250)
+        assertEquals(180, link.written.last()[0].toInt() and 0xFF)
+    }
 }
 
 // A robot the test drives by hand: it accepts every write and only notifies what the test says
@@ -262,7 +345,13 @@ private class ScriptedLink : RobotLink {
         return true
     }
 
-    override suspend fun write(data: ByteArray): AckResult = AckResult.ACCEPTED
+    // Everything the app wrote on CMD, oldest first
+    val written = mutableListOf<ByteArray>()
+
+    override suspend fun write(data: ByteArray): AckResult {
+        written.add(data)
+        return AckResult.ACCEPTED
+    }
 
     override suspend fun disconnect() {
         isConnected.value = false
